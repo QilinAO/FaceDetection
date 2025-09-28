@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ผลการทำนาย</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+  </head>
+  <body>
+    <div class="container">
+      <h1>ผลการทำนาย</h1>
+      <p class="meta">อุปกรณ์: <strong>{{ device }}</strong> | โมเดล: <code>{{ classifier_path }}</code> | เวลา: {{ timestamp }}</p>
+
+      <div class="result">
+        <img src="{{ result.image_data_url }}" alt="ผลลัพธ์" class="preview" />
+        <div class="pred-list">
+          <h2>พบใบหน้าจำนวน {{ result.count }} ใบหน้า</h2>
+          <ul>
+            {% for p in result.predictions %}
+              <li>
+                <code>[{{ '%.0f'|format(p.box[0]) }}, {{ '%.0f'|format(p.box[1]) }}, {{ '%.0f'|format(p.box[2]) }}, {{ '%.0f'|format(p.box[3]) }}]</code>
+                → <strong>{{ p.label }}</strong>
+                (score: {{ '%.2f'|format(p.score) }}{% if p.prob is not none %}, detect: {{ '%.2f'|format(p.prob) }}{% endif %})
+              </li>
+            {% endfor %}
+          </ul>
+        </div>
+      </div>
+
+      <p><a href="{{ url_for('index') }}" class="back">← กลับไปหน้าอัปโหลด</a></p>
+    </div>
+  </body>
+  </html>
+

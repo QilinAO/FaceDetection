@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="th">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>ทดสอบโมเดลตรวจจับใบหน้า</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}" />
+  </head>
+  <body>
+    <div class="container">
+      <h1>ทดสอบโมเดลแบบเรียลไทม์ (Webcam)</h1>
+      <p class="status">
+        โมเดลคลาสสิฟายเออร์: <code>{{ status.classifier_path }}</code><br />
+        สถานะโหลดโมเดล: <strong>{{ 'พร้อมใช้งาน' if status.classifier_loaded else 'ไม่พบ/โหลดไม่ได้' }}</strong><br />
+        อุปกรณ์: <strong>{{ status.device }}</strong>
+      </p>
+
+      <div class="live">
+        <div class="stage" id="stage">
+          <video id="video" autoplay playsinline></video>
+          <canvas id="overlay"></canvas>
+        </div>
+        <div class="controls">
+          <button id="startBtn">เริ่มตรวจจับ</button>
+          <button id="stopBtn" disabled>หยุด</button>
+          <label class="slider">
+            ช่วงเวลา (ms): <input id="interval" type="range" min="150" max="1200" step="50" value="400" />
+            <span id="ival">400</span>
+          </label>
+          <div class="info">FPS โดยประมาณ: <span id="fps">0</span></div>
+        </div>
+      </div>
+
+      <details class="tips">
+        <summary>คำแนะนำ</summary>
+        <ul>
+          <li>อนุญาตการใช้งานกล้องในเบราว์เซอร์</li>
+          <li>ปรับช่วงเวลาให้เหมาะกับสเปคเครื่อง (ค่าเริ่มต้น 400ms ≈ ~2.5 FPS)</li>
+          <li>การทำนายแบบเรียลไทม์ใช้ทรัพยากรพอสมควร โดยเฉพาะบน CPU</li>
+        </ul>
+      </details>
+
+      <script>
+        const video = document.getElementById('video');
+        const overlay = document.getElementById('overlay');
+        const stage = document.getElementById('stage');
+        const startBtn = document.getElementById('startBtn');
+        const stopBtn = document.getElementById('stopBtn');
+        const intervalInput = document.getElementById('interval');
+        const ivalSpan = document.getElementById('ival');
+        const fpsSpan = document.getElementById('fps');
+
+        let mediaStream = null;
+        let timer = null;
+        let lastTick = 0;
+        let lastFrameAt = 0;
+
+        function fitCanvases() {
+          const w = video.videoWidth;
+          const h = video.videoHeight;
+          if (!w || !h) return;
+          stage.style.width = Math.min(960, w) + 'px';
+          const scale = Math.min(960 / w, 1);
+          const viewW = Math.round(w * scale);
+          const viewH = Math.round(h * scale);
+          stage.style.width = viewW + 'px';
+          stage.style.height = viewH + 'px';
+          overlay.width = viewW;
+          overlay.height = viewH;
+        }
+
+        async function initCamera() {
+          try {
+            mediaStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+            video.srcObject = mediaStream;
+            await video.play();
+            video.addEventListener('loadedmetadata', fitCanvases);
+            video.addEventListener('resize', fitCanvases);
+          } catch (err) {
+            alert('เปิดกล้องไม่สำเร็จ: ' + err);
+          }
+        }
+
+        function drawBoxes(preds, srcW, srcH) {
+          const ctx = overlay.getContext('2d');
+          ctx.clearRect(0, 0, overlay.width, overlay.height);
+          const scaleX = overlay.width / srcW;
+          const scaleY = overlay.height / srcH;
+          ctx.strokeStyle = '#22c55e';
+          ctx.fillStyle = '#22c55e';
+          ctx.lineWidth = 2;
+          ctx.font = '14px ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto';
+          preds.forEach(p => {
+            const [x1,y1,x2,y2] = p.box;
+            const sx1 = x1 * scaleX, sy1 = y1 * scaleY, sx2 = x2 * scaleX, sy2 = y2 * scaleY;
+            ctx.strokeRect(sx1, sy1, sx2 - sx1, sy2 - sy1);
+            const label = `${p.label} ${p.score.toFixed(2)}`;
+            const pad = 4;
+            const tw = ctx.measureText(label).width + pad*2;
+            const th = 18 + pad*2;
+            const tx = Math.max(0, Math.min(overlay.width - tw, sx1));
+            const ty = Math.max(0, sy1 - th - 2);
+            ctx.fillRect(tx, ty, tw, th);
+            ctx.fillStyle = '#052e16';
+            ctx.fillText(label, tx + pad, ty + th - pad - 2);
+            ctx.fillStyle = '#22c55e';
+          });
+        }
+
+        const captureCanvas = document.createElement('canvas');
+        const capCtx = captureCanvas.getContext('2d');
+
+        async function tick() {
+          try {
+            if (!video.videoWidth || !video.videoHeight) return;
+            // Resize capture to max width 640 for bandwidth/CPU
+            const maxW = 640;
+            const scale = Math.min(1, maxW / video.videoWidth);
+            const w = Math.round(video.videoWidth * scale);
+            const h = Math.round(video.videoHeight * scale);
+            captureCanvas.width = w;
+            captureCanvas.height = h;
+            capCtx.drawImage(video, 0, 0, w, h);
+            const dataUrl = captureCanvas.toDataURL('image/jpeg', 0.7);
+
+            const res = await fetch('/predict_frame', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ image: dataUrl })
+            });
+            const json = await res.json();
+            if (json.ok) {
+              drawBoxes(json.predictions, json.width, json.height);
+              const now = performance.now();
+              if (lastFrameAt) {
+                const dt = (now - lastFrameAt) / 1000;
+                const fps = dt > 0 ? (1/dt) : 0;
+                fpsSpan.textContent = fps.toFixed(1);
+              }
+              lastFrameAt = now;
+            } else {
+              console.warn('predict error', json.error);
+            }
+          } catch (e) {
+            console.warn('tick failed', e);
+          }
+        }
+
+        function startLoop() {
+          const ival = parseInt(intervalInput.value, 10) || 400;
+          ivalSpan.textContent = String(ival);
+          if (timer) clearInterval(timer);
+          timer = setInterval(tick, ival);
+          startBtn.disabled = true;
+          stopBtn.disabled = false;
+        }
+        function stopLoop() {
+          if (timer) clearInterval(timer);
+          timer = null;
+          startBtn.disabled = false;
+          stopBtn.disabled = true;
+          fpsSpan.textContent = '0';
+          const ctx = overlay.getContext('2d');
+          ctx.clearRect(0, 0, overlay.width, overlay.height);
+        }
+
+        startBtn.addEventListener('click', startLoop);
+        stopBtn.addEventListener('click', stopLoop);
+        intervalInput.addEventListener('input', () => {
+          ivalSpan.textContent = intervalInput.value;
+          if (timer) startLoop(); // apply new interval immediately
+        });
+
+        initCamera();
+      </script>
+    </div>
+  </body>
+  </html>
